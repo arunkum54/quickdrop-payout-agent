@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickDrop · Dispute Desk (ops)</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#6b7380; --line:#e3e6ea; --ok:#117a45; --bad:#b42318; --warn:#9a6700; --accent:#2b5fd9; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171b; --card:#1d2126; --ink:#e8eaed; --mute:#98a1ad; --line:#2d333b; --ok:#3fb27f; --bad:#f0746a; --warn:#d9a441; --accent:#6e9bff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:12px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  header input { width:140px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); }
+  main { display:grid; grid-template-columns: minmax(340px, 1fr) minmax(380px, 1.3fr); gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:16px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:0 0 10px; }
+  .item { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:99px; border:1px solid var(--line); color:var(--mute); }
+  .tag.approval { color:var(--accent); border-color:var(--accent); } .tag.escalation { color:var(--warn); border-color:var(--warn); }
+  .amt { font-weight:700; font-size:16px; }
+  button { cursor:pointer; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; padding:4px 10px; font:inherit; }
+  button.ok { background:var(--ok); border-color:var(--ok); color:#fff; } button.no { border-color:var(--bad); color:var(--bad); }
+  button:disabled { opacity:.5; cursor:wait; }
+  .mute { color:var(--mute); } a.rider { color:var(--accent); cursor:pointer; text-decoration:underline; }
+  .conv { padding:8px 4px; border-bottom:1px solid var(--line); cursor:pointer; } .conv:hover { background:var(--bg); }
+  .bubble { max-width:85%; padding:7px 10px; border-radius:10px; margin:5px 0; white-space:pre-wrap; }
+  .rider-b { background:var(--bg); border:1px solid var(--line); } .agent-b { background:var(--accent); color:#fff; margin-left:auto; }
+  .step { border-left:3px solid var(--line); padding:3px 0 3px 10px; margin:4px 0; font-size:12.5px; }
+  .step.tool_call { border-color:var(--accent); } .step.decision { border-color:var(--ok); } .step.error { border-color:var(--bad); } .step.reply, .step.message_in { border-color:var(--mute); }
+  .step b { font-weight:600; } pre { margin:2px 0 0; white-space:pre-wrap; word-break:break-word; color:var(--mute); font:11.5px/1.35 ui-monospace, monospace; max-height:140px; overflow:auto; }
+  .empty { color:var(--mute); padding:6px 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>QuickDrop · Rider Payout Dispute Desk</h1>
+  <span class="mute" id="stamp"></span>
+  <input id="token" type="password" placeholder="ops token (if set)" autocomplete="off">
+  <button onclick="refresh()">Refresh</button>
+</header>
+<main>
+  <div>
+    <section><h2>Waiting for ops <span id="pcount"></span></h2><div id="pending"></div></section>
+    <section><h2>Conversations</h2><div id="convs"></div></section>
+    <section><h2>Recently decided</h2><div id="hist"></div></section>
+  </div>
+  <div>
+    <section><h2 id="ctitle">Conversation</h2><div id="chat" class="empty">Pick a rider on the left.</div></section>
+    <section><h2>What the agent did (trace)</h2><div id="trace" class="empty">—</div></section>
+  </div>
+</main>
+<script>
+let current = null;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const api = (p, o={}) => fetch(p, {...o, headers: {'Content-Type':'application/json','X-Ops-Token': document.getElementById('token').value, ...(o.headers||{})}});
+const short = iso => iso ? new Date(iso).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit'}) : '';
+
+async function act(id, what, btn) {
+  let note = '';
+  if (what === 'reject') { note = prompt('Reason shown to the rider (optional):') ?? null; if (note === null) return; }
+  if (what === 'resolve') { note = prompt('Note to rider (optional):') ?? null; if (note === null) return; }
+  btn.disabled = true;
+  const r = await api('/ops/' + id + '/' + what, {method:'POST', body: JSON.stringify({by:'ops-ui', note})});
+  if (!r.ok) alert('Failed: ' + r.status + ' ' + await r.text());
+  await refresh();
+}
+
+async function refresh() {
+  const [p, c, h] = await Promise.all([api('/ops/pending').then(r=>r.json()), api('/ops/api/conversations').then(r=>r.json()), api('/ops/api/history').then(r=>r.json())]);
+  document.getElementById('stamp').textContent = 'updated ' + new Date().toLocaleTimeString();
+  document.getElementById('pcount').textContent = p.length ? '(' + p.length + ')' : '';
+  document.getElementById('pending').innerHTML = p.length ? p.map(i => `
+    <div class="item"><div class="row"><span class="tag ${i.type}">${i.type}</span>
+      <a class="rider" onclick="openRider('${esc(i.rider_id)}')">${esc(i.rider_id)}</a>
+      ${i.amount != null ? `<span class="amt">₹${i.amount}</span>` : ''}<span class="mute" style="margin-left:auto">${short(i.created_at)}</span></div>
+      <div style="margin:6px 0">${esc(i.reason)}</div>
+      <div class="row">${i.type === 'approval'
+        ? `<button class="ok" onclick="act('${i.id}','approve',this)">Approve &amp; pay</button><button class="no" onclick="act('${i.id}','reject',this)">Reject</button>`
+        : `<button onclick="act('${i.id}','resolve',this)">Mark resolved</button>`}
+        <span class="mute">${esc(i.id)}</span></div></div>`).join('') : '<div class="empty">Nothing waiting. 🎉</div>';
+  document.getElementById('convs').innerHTML = c.length ? c.map(x => `
+    <div class="conv" onclick="openRider('${esc(x.rider_id)}')"><div class="row"><b>${esc(x.rider_id)}</b><span class="mute">${esc(x.name || '')}</span>
+      ${x.open_items > 0 ? `<span class="tag escalation">${x.open_items} open</span>` : ''}<span class="mute" style="margin-left:auto">${short(x.last_at)}</span></div>
+      <div class="mute">${esc((x.last_text || '').slice(0, 90))}</div></div>`).join('') : '<div class="empty">No conversations yet.</div>';
+  document.getElementById('hist').innerHTML = h.length ? h.map(x => `<div class="conv" style="cursor:default"><b>${esc(x.rider_id)}</b> · ${x.type} ${x.amount != null ? '₹' + x.amount : ''} →
+      <b>${esc(x.status)}</b> <span class="mute">${esc(x.decided_by || '')} ${esc(x.note || '')}</span></div>`).join('') : '<div class="empty">—</div>';
+  if (current) openRider(current, true);
+}
+
+async function openRider(id, keep) {
+  current = id;
+  document.getElementById('ctitle').textContent = 'Conversation · ' + id;
+  const [m, t] = await Promise.all([api('/ops/api/messages/' + id).then(r=>r.json()), api('/trace/' + id).then(r=>r.json())]);
+  document.getElementById('chat').innerHTML = m.length ? m.map(x => `<div class="bubble rider-b">${esc(x.text)}</div>${x.reply ? `<div class="bubble agent-b">${esc(x.reply)}</div>` : ''}`).join('') : '<div class="empty">No messages.</div>';
+  document.getElementById('trace').innerHTML = t.map(s => {
+    const body = (s.input != null || s.output != null) ? `<pre>${esc(JSON.stringify({in: s.input, out: s.output}, null, 1))}</pre>` : '';
+    return `<div class="step ${s.type}"><span class="mute">${short(s.at)}</span> <b>${esc(s.type)}</b> · ${esc(s.name)}${body}</div>`;
+  }).join('') || '<div class="empty">No steps.</div>';
+}
+refresh(); setInterval(refresh, 8000);
+</script>
+</body>
+</html>

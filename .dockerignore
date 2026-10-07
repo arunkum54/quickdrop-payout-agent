@@ -1,0 +1,9 @@
+.git
+.github
+ai-logs
+tests
+evals
+payswift
+__pycache__
+*.pyc
+.env
